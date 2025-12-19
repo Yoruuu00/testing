@@ -183,8 +183,14 @@ def handle_outliers(df):
         if col in df_clean.columns:
             outliers, lower, upper = detect_outliers(df_clean, col)
             if len(outliers) > 0:
+                outlier_percent = (len(outliers) / len(df_clean)) * 100
+
+            if len(outliers) < 5:    
                 df_clean[col] = df_clean[col].clip(lower=lower, upper=upper)
-                log_message(f"✓ Capped {len(outliers)} outliers in '{col}'")
+                log_message(f"✓ Capped {len(outliers)} outliers ({outlier_percent:.1f}%) in '{col}'")
+            
+            else:
+                 log_message(f"⚠ Skipped clipping '{col}' - {outlier_percent:.1f}% outliers (normal variance)")
             
     return df_clean
 
@@ -356,3 +362,102 @@ if __name__ == "__main__":
         log_message(f"\n❌ ERROR: {e}", "ERROR")
         import traceback
         traceback.print_exc()
+
+def debug_data_count():
+    """Function untuk trace data loss"""
+    log_message("\n" + "="*70)
+    log_message("🔍 DATA LOSS ANALYSIS")
+    log_message("="*70)
+    
+    # 1. Cek Raw Data
+    raw_files = [
+        'data/Merged_OLTP_Books_Cleaned0.csv',
+        'Merged_OLTP_Books_Cleaned0.csv'
+    ]
+    
+    for path in raw_files:
+        if os.path.exists(path):
+            raw_df = pd.read_csv(path)
+            log_message(f"📂 Raw Data: {path} -> {len(raw_df)} rows")
+            break
+    
+    # 2. Cek Hasil Preprocessing
+    processed_files = [
+        os.path.join(OUTPUT_PATH, 'ML_Dataset_Enriched.csv'),
+        os.path.join(OUTPUT_PATH, 'ML_Dataset_Enriched_Google.csv'),
+        os.path.join(OUTPUT_PATH, 'ML_Dataset_Processed_Full.csv')
+    ]
+    
+    for path in processed_files:
+        if os.path.exists(path):
+            proc_df = pd.read_csv(path)
+            log_message(f"📊 Processed: {path} -> {len(proc_df)} rows")
+    
+    # 3. Cek Database (jika ada)
+    # Uncomment jika pakai database
+    # try:
+    #     import psycopg2
+    #     conn = psycopg2.connect("your_connection_string")
+    #     cursor = conn.cursor()
+    #     cursor.execute("SELECT COUNT(*) FROM books")
+    #     db_count = cursor.fetchone()[0]
+    #     log_message(f"💾 Database: {db_count} rows")
+    # except:
+    #     pass
+    
+    log_message("="*70)
+
+
+# ============================================================================
+# UPDATE MAIN FUNCTION - Tambahkan debug di akhir
+# ============================================================================
+
+def main():
+    log_message("\n" + "="*70)
+    log_message(" PREPROCESSING PIPELINE (FINAL)")
+    log_message("="*70)
+    
+    df = load_dataset()
+    if df is None: return
+    
+    initial_rows = len(df)
+    log_message(f"▶ Starting with: {initial_rows} rows")
+    
+    initial_inspection(df)
+    df = handle_missing_values(df)
+    log_message(f"  After missing values: {len(df)} rows (Lost: {initial_rows - len(df)})")
+    
+    df = handle_outliers(df)
+    log_message(f"  After outliers: {len(df)} rows (Lost: {initial_rows - len(df)})")
+    
+    df = create_features(df)
+    df, _ = encode_categorical(df)
+    df, _ = scale_features(df)
+    
+    # Cek final count
+    final_rows = len(df)
+    loss_percent = ((initial_rows - final_rows) / initial_rows) * 100
+    
+    log_message(f"\n📊 DATA LOSS SUMMARY:")
+    log_message(f"  Initial: {initial_rows} rows")
+    log_message(f"  Final: {final_rows} rows")
+    log_message(f"  Lost: {initial_rows - final_rows} rows ({loss_percent:.2f}%)")
+    
+    if loss_percent > 10:
+        log_message(f"⚠️ WARNING: Data loss > 10%! Check pipeline steps.", "WARNING")
+    
+    split_and_save(df)
+    
+    # 🔍 Jalankan debug
+    debug_data_count()
+    
+    log_message("\n✓ DONE!")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        log_message(f"\n❌ ERROR: {e}", "ERROR")
+        import traceback
+        traceback.print_exc()        

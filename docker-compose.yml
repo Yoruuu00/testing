@@ -1,18 +1,8 @@
-# ============================================================================
-# DOCKER COMPOSE - COMPLETE SETUP
-# Pustaka Nusantara Data Warehouse & ML Pipeline
-# 
-# Services:
-# - PostgreSQL (Data Warehouse)
-# - Apache Airflow (ETL Orchestration)
-# - Python ML Pipeline
-# - Jupyter Lab
-# - PgAdmin (Database UI)
-# - Streamlit (Dashboard)
-# ============================================================================
-
 version: '3.8'
 
+# ============================================================================
+# SHARED CONFIGURATION (DRY Principle)
+# ============================================================================
 x-airflow-common:
   &airflow-common
   image: apache/airflow:2.7.3-python3.11
@@ -24,6 +14,7 @@ x-airflow-common:
     AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
     AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
     AIRFLOW__API__AUTH_BACKENDS: 'airflow.api.auth.backend.basic_auth'
+    # Install dependencies tambahan otomatis saat container start
     _PIP_ADDITIONAL_REQUIREMENTS: pandas numpy requests sqlalchemy psycopg2-binary
   volumes:
     - ./dags:/opt/airflow/dags
@@ -57,7 +48,7 @@ services:
     networks:
       - pustaka_network
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U pustaka_admin"]
+      test: ["CMD-SHELL", "pg_isready -U pustaka_admin -d pustaka_dwh"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -80,19 +71,46 @@ services:
     networks:
       - pustaka_network
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U airflow"]
+      test: ["CMD-SHELL", "pg_isready -U airflow -d airflow"]
       interval: 10s
       timeout: 5s
       retries: 5
     restart: unless-stopped
 
   # ==========================================================================
-  # AIRFLOW - WEBSERVER
+  # AIRFLOW - INIT (Wajib Sukses Duluan)
+  # ==========================================================================
+  airflow-init:
+    <<: *airflow-common
+    container_name: pustaka_airflow_init
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        mkdir -p /sources/logs /sources/dags /sources/plugins
+        chown -R "${AIRFLOW_UID:-50000}:0" /sources/{logs,dags,plugins}
+        exec /entrypoint airflow version
+    environment:
+      <<: *airflow-common-env
+      _AIRFLOW_DB_UPGRADE: 'true'
+      _AIRFLOW_WWW_USER_CREATE: 'true'
+      _AIRFLOW_WWW_USER_USERNAME: ${_AIRFLOW_WWW_USER_USERNAME:-airflow}
+      _AIRFLOW_WWW_USER_PASSWORD: ${_AIRFLOW_WWW_USER_PASSWORD:-airflow}
+      # TAMBAHAN PENTING: Kosongkan requirements agar tidak error saat running as root
+      _PIP_ADDITIONAL_REQUIREMENTS: '' 
+    networks:
+      - pustaka_network
+    user: "0:0"
+    volumes:
+      - .:/sources
+
+  # ==========================================================================
+  # AIRFLOW - WEBSERVER (Port 8080)
   # ==========================================================================
   airflow-webserver:
     <<: *airflow-common
     container_name: pustaka_airflow_webserver
-    command: webserver
+    command: webserver  # <--- INI BENAR (Jangan diganti Streamlit)
     ports:
       - "8080:8080"
     networks:
@@ -114,7 +132,7 @@ services:
   airflow-scheduler:
     <<: *airflow-common
     container_name: pustaka_airflow_scheduler
-    command: scheduler
+    command: scheduler # <--- INI BENAR
     networks:
       - pustaka_network
     healthcheck:
@@ -127,31 +145,6 @@ services:
       <<: *airflow-common-depends-on
       airflow-init:
         condition: service_completed_successfully
-
-  # ==========================================================================
-  # AIRFLOW - INIT (Database initialization)
-  # ==========================================================================
-  airflow-init:
-    <<: *airflow-common
-    container_name: pustaka_airflow_init
-    entrypoint: /bin/bash
-    command:
-      - -c
-      - |
-        mkdir -p /sources/logs /sources/dags /sources/plugins
-        chown -R "${AIRFLOW_UID:-50000}:0" /sources/{logs,dags,plugins}
-        exec /entrypoint airflow version
-    environment:
-      <<: *airflow-common-env
-      _AIRFLOW_DB_UPGRADE: 'true'
-      _AIRFLOW_WWW_USER_CREATE: 'true'
-      _AIRFLOW_WWW_USER_USERNAME: ${_AIRFLOW_WWW_USER_USERNAME:-airflow}
-      _AIRFLOW_WWW_USER_PASSWORD: ${_AIRFLOW_WWW_USER_PASSWORD:-airflow}
-    networks:
-      - pustaka_network
-    user: "0:0"
-    volumes:
-      - .:/sources
 
   # ==========================================================================
   # PYTHON ML PIPELINE
@@ -241,16 +234,19 @@ services:
     volumes:
       - ./output:/app/output
       - ./data:/app/data
-      - ./streamlit_dashboard.py:/app/streamlit_dashboard.py
+      # Mapping folder scripts agar lebih aman daripada satu file
+      - ./scripts:/app/scripts
     environment:
       - DATABASE_HOST=postgres-dwh
     networks:
       - pustaka_network
-    command: streamlit run streamlit_dashboard.py --server.port=8501 --server.address=0.0.0.0
+    # Pastikan file python-nya ada di folder scripts/streamlit_dashboard.py
+    # Jika file ada di root folder, pindahkan ke folder scripts/ agar rapi
+    command: streamlit run scripts/streamlit_dashboard.py --server.port=8501 --server.address=0.0.0.0
     restart: unless-stopped
 
 # ============================================================================
-# VOLUMES
+# VOLUMES & NETWORKS
 # ============================================================================
 volumes:
   postgres_dwh_data:
@@ -260,9 +256,6 @@ volumes:
   pgadmin_data:
     name: pustaka_pgadmin_data
 
-# ============================================================================
-# NETWORKS
-# ============================================================================
 networks:
   pustaka_network:
     driver: bridge
